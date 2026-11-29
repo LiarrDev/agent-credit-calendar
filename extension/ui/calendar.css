@@ -533,13 +533,28 @@ dialog.box::backdrop{background:var(--backdrop);backdrop-filter:blur(2px);
 .steps{margin:0 0 var(--s4);padding-left:20px;color:var(--ink-2);font-size:var(--t-sm);line-height:1.8}
 .steps li{margin-bottom:3px}
 
-.arow{display:grid;grid-template-columns:110px minmax(0,1fr);gap:var(--s3);align-items:start;
+/* 三列：开关 / 平台名 / 内容+操作。开关单占一列，是为了让它和右侧那堆
+   「授权 / 解除钩子 / 粘贴样本」在视觉上彻底分开——它们回答的是不同的问题。 */
+.arow{display:grid;grid-template-columns:32px 110px minmax(0,1fr);gap:var(--s3);align-items:start;
   padding:var(--s3) 0;border-bottom:1px solid var(--line-2)}
 .arow:last-child{border-bottom:0}
-.arow .abtns{grid-column:2 / -1;display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-start;min-width:0}
+.arow .abtns{grid-column:3 / -1;display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-start;min-width:0}
 .arow .abtns button{white-space:nowrap}
 .arow .an{font-weight:600;font-size:var(--t-sm);display:flex;align-items:center;gap:7px;padding-top:7px}
 .arow .an i{width:9px;height:9px;border-radius:3px;background:var(--c);display:inline-block;flex:none}
+/* 关闭态：整行降对比，但不隐藏——这里是关掉的平台仅剩的可见入口 */
+.arow.off .an{color:var(--ink-3);font-weight:500}
+.arow.off .an i{opacity:.4}
+
+/* 平台开关 */
+.sw{width:30px;height:17px;margin-top:6px;padding:0;border-radius:9px;cursor:pointer;flex:none;
+  border:1px solid var(--line-strong);background:var(--field);position:relative;
+  transition:background var(--d-fast) var(--e-out),border-color var(--d-fast) var(--e-out)}
+.sw span{position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;
+  background:var(--ink-3);transition:transform var(--d-fast) var(--e-out),background var(--d-fast) var(--e-out)}
+.sw[aria-checked="true"]{background:var(--ok-bg);border-color:var(--ok-line)}
+.sw[aria-checked="true"] span{transform:translateX(13px);background:var(--ok-ink)}
+.sw:focus-visible{outline:none;box-shadow:0 0 0 3px var(--focus-ring)}
 .arow input[type=url]{width:100%;min-width:0;font:inherit;font-size:var(--t-sm);padding:7px 10px;
   border:1px solid var(--line);border-radius:var(--r-sm);color:var(--ink)}
 .arow input[type=url]:focus{outline:none;border-color:var(--action);box-shadow:0 0 0 3px var(--focus-ring)}
@@ -549,8 +564,20 @@ dialog.box::backdrop{background:var(--backdrop);backdrop-filter:blur(2px);
 .arow .hintline{font-size:var(--t-xs);color:var(--ink-3);margin-top:4px}
 @media(max-width:720px){
   /* 窄窗收窄名称列，给地址与按钮让出宽度；按钮组本身会自然换行 */
-  .arow{grid-template-columns:96px minmax(0,1fr)}
+  .arow{grid-template-columns:32px 88px minmax(0,1fr)}
 }
+
+/* 一个平台都没开时的空状态。
+   卡片区不再保留「添加平台」补位卡：任何非数据的占位都还是干扰。
+   只有整块真的空了才出现这一行，把用户指到唯一能改开关的地方。 */
+.cards-empty{grid-column:1 / -1;display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;
+  padding:var(--s4) var(--s4);border:1px dashed var(--line-2);border-radius:var(--r-lg);
+  color:var(--ink-3);font-size:var(--t-sm);line-height:1.6}
+.cards-empty .ce-link{border:0;background:transparent;padding:0;font:inherit;font-size:var(--t-sm);
+  color:var(--ink-2);cursor:pointer;border-bottom:1px solid var(--line-strong);border-radius:0;
+  transition:color var(--d-fast) var(--e-out),border-color var(--d-fast) var(--e-out)}
+.cards-empty .ce-link:hover{color:var(--ink);border-color:var(--ink-3)}
+.cards-empty .ce-link:focus-visible{outline:none;box-shadow:0 0 0 3px var(--focus-ring)}
 
 .cap{border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s3);margin-bottom:var(--s2)}
 .cap.hi{border-color:var(--ok-line);background:var(--ok-bg)}

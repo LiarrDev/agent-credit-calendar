@@ -182,6 +182,29 @@ eq("threshold: 小数取整", S.migrate({ settings: { threshold: 7.6 } }).settin
 eq("staleDays: 坏值退回 7", S.migrate({ settings: { staleDays: "很久" } }).settings.staleDays, 7);
 eq("lazySyncDays: 坏值退回 3", S.migrate({ settings: { lazySyncDays: null } }).settings.lazySyncDays, 3);
 
+/* ---------- 平台开关（v1.1.4） ----------
+ * 开关必须真能存住：migrate 的 Object.assign 里少搬一个键，base 的默认值就会原样
+ * 留着，每次 load 都把用户关掉的平台又打开 —— 表现是"拨完刷新一下又自己弹回去"，
+ * 开关等于假的。
+ * 另外新装不该一上来就在卡片区摆三张「暂无余额数据」的空卡，所以未授权平台默认
+ * 关；但升级不能把老用户已经在用的平台也关掉，所以已授权 / 已有批次的继续开。 */
+var freshDoc = S.migrate(null);
+/* 出厂一律关闭，包括直读平台。清空之后重建出来的就是这一份，所以"清空后 Qoder 还亮着"
+ * 这条不能再从默认值里冒出来 —— 出厂值只有这一处。 */
+eq("新装：直读平台也默认关闭（出厂一律关）", freshDoc.agents.qoder.enabled, false);
+eq("新装：未授权平台默认关闭", freshDoc.agents.trae.enabled, false);
+eq("新装：四家一个都不开着", Object.keys(freshDoc.agents).every(function (id) { return freshDoc.agents[id].enabled === false; }), true);
+eq("开关的关闭状态能存住（不被 migrate 重置成默认开）",
+  S.migrate({ agents: { trae: { enabled: false, origin: "https://www.trae.cn" } } }).agents.trae.enabled, false);
+eq("开关的打开状态能存住",
+  S.migrate({ agents: { trae: { enabled: true } } }).agents.trae.enabled, true);
+eq("老文档：已授权的平台升级后仍显示",
+  S.migrate({ agents: { trae: { origin: "https://www.trae.cn" } } }).agents.trae.enabled, true);
+eq("老文档：有批次但没记 origin 的平台升级后仍显示",
+  S.migrate({ batches: [{ agent: "workbuddy" }] }).agents.workbuddy.enabled, true);
+eq("老文档：从没用过的平台按默认关掉",
+  S.migrate({ agents: { lobsterai: { origin: null } }, batches: [] }).agents.lobsterai.enabled, false);
+
 /* Qoder 的 endpoint 是运行时事实（直读真正读到的接口），不该每次 load 被抹掉：
  * 抹成 null 就成了只写不读的字段，诊断页对它永远显示「未记录」。 */
 eq("Qoder 已是直读时保留 endpoint",

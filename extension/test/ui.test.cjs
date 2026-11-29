@@ -134,7 +134,15 @@ function createUi(seed, now) {
 function seedDoc(schema) {
   return {
     schema: schema || 1, batches: [], captures: [],
-    agents: { qoder: { id: "qoder", fetchMode: "direct", origin: "https://qoder.com", enabled: true } },
+    agents: {
+      qoder: { id: "qoder", fetchMode: "direct", origin: "https://qoder.com", enabled: true },
+      // 其余三家也显式置开：这个种子模拟"四个平台都在用"的老文档。
+      // 未授权平台默认关闭这条规则由 store 的 migrate 单测单独钉住
+      // （见 integration.test.cjs「enabled 默认值」），不在这里重复验证。
+      trae: { id: "trae", fetchMode: "unauthorized", enabled: true },
+      workbuddy: { id: "workbuddy", fetchMode: "unauthorized", enabled: true },
+      lobsterai: { id: "lobsterai", fetchMode: "unauthorized", enabled: true }
+    },
     settings: { threshold: 14, staleDays: 7, lazySyncDays: 3 },
     lastSyncAt: null, ui: {}
   };
@@ -221,6 +229,8 @@ booted(ui).then(function (ext) {
     sent.length === 1 && sent[0].ephemeral === true, sent[0]);
 
   /* ---------- 2. 清空：两段式确认 ---------- */
+  var wipeMsgs = [];
+  ext.ctx.chrome.runtime.sendMessage = function (msg, cb) { wipeMsgs.push(msg); if (cb) cb({ ok: true }); };
   var wipe = ext.el("#wipe");
   var before = ext.deletes.length;
   wipe.onclick({ preventDefault: function () {} });
@@ -233,7 +243,15 @@ booted(ui).then(function (ext) {
   wipe.onclick({ preventDefault: function () {} });
   // wipe() 是异步的，reload 在下一个 tick
   return new Promise(function (res) { setTimeout(res, 20); }).then(function () {
-    ok("清空第二次点击才真删", ext.deletes.indexOf(KEY) >= 0, ext.deletes);
+    ok("清空时请后台卸钩子（注册表不在文档里，UI 删不掉）",
+      wipeMsgs.length === 1 && wipeMsgs[0].type === "WIPE_ALL", wipeMsgs);
+    /* 清空就是删掉整份文档。出厂值只有一处（defaults 里全关），所以重建出来必然是
+     * "四家全关、没有批次"，不需要再补写一份空白文档 —— 那正是上一版漂移的来源。 */
+    ok("清空删掉整份文档（不再补写空白文档）", ext.mem[KEY] === undefined, Object.keys(ext.mem));
+    var rebuilt = ext.ctx.CreditStore.migrate(null);
+    ok("清空后重建的文档四家全关",
+      Object.keys(rebuilt.agents).every(function (id) { return rebuilt.agents[id].enabled === false; }),
+      rebuilt.agents && Object.keys(rebuilt.agents).map(function (id) { return id + ":" + rebuilt.agents[id].enabled; }));
     ok("清空后刷新页面", ext.reloaded() === 1, ext.reloaded());
 
     /* ---------- 3. 导入 ---------- */
@@ -834,6 +852,98 @@ booted(ui).then(function (ext) {
     ok("日明细：注明请求失败原因", detail.includes("请求失败，日历不显示旧余额"), detail.slice(0, 500));
     ok("日明细：0 余额仍显示 0 而非 —",
       (detail.split('data-bid="zero-ok"')[1] || "").split('data-bid="')[0].includes(">0<"), detail.slice(0, 500));
+  });
+}).then(function () {
+  /* ---------- 16. 平台开关（v1.1.4） ----------
+   * 关掉 = 整张卡片消失、日历不标点、不进「即将到期」，但数据一条都不删。
+   * 必须同时钉住两件事：
+   *   a) 卡片区不留补位入口 —— 关掉之后主界面不该再有任何非数据的占位；
+   *   b) 授权弹窗保持全量 —— 那里是关掉的平台唯一还能改回来的地方，跟着过滤就断路了。
+   */
+  var day16 = function (n) {
+    var d = new Date(); d.setDate(d.getDate() + n);
+    return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2);
+  };
+  var s16 = seedDoc();
+  s16.agents.workbuddy = {
+    id: "workbuddy", name: "WorkBuddy", fetchMode: "capture",
+    origin: "https://www.workbuddy.cn", enabled: false
+  };
+  s16.batches = [
+    // 到期日用「今天」：日历视图默认停在本月，用 +5/+6 天会在月末跑进下个月，
+    // 那样「没画出来」的断言会因为不在视图里而假通过。
+    { agent: "trae", label: "开着的 TRAE", unit: "credits", granted: 100, remaining: 100,
+      expiresAt: day16(0), batchId: "b-trae", capturedAt: new Date().toISOString(), source: "auto" },
+    { agent: "workbuddy", label: "关着的 WB", unit: "credits", granted: 900, remaining: 900,
+      expiresAt: day16(0), batchId: "b-wb", capturedAt: new Date().toISOString(), source: "auto" }
+  ];
+  var swUi = createUi(s16);
+  return booted(swUi).then(function (ext) {
+    var cards = ext.el("#cards").innerHTML;
+    ok("开关关闭的平台不渲染卡片", cards.indexOf('data-agent="workbuddy"') < 0, cards.slice(0, 300));
+    ok("开关打开的平台照常渲染", cards.indexOf('data-agent="trae"') >= 0, cards.slice(0, 300));
+    ok("卡片区不留「添加平台」补位入口", cards.indexOf('data-act="addplatform"') < 0, cards.slice(-300));
+    ok("还有平台在看时不出现空状态", cards.indexOf("cards-empty") < 0, cards.slice(-300));
+
+    ok("日历不画关闭平台的批次",
+      ext.el("#grid").innerHTML.indexOf('data-agent="workbuddy"') < 0, ext.el("#grid").innerHTML.slice(0, 300));
+    ok("「即将到期」不含关闭平台的批次",
+      ext.el("#upcoming").innerHTML.indexOf("关着的 WB") < 0, ext.el("#upcoming").innerHTML.slice(0, 300));
+    ok("图例不列关闭的平台", ext.el("#legend").innerHTML.indexOf("WorkBuddy") < 0,
+      ext.el("#legend").innerHTML.slice(0, 200));
+    ok("图例仍列打开的平台", ext.el("#legend").innerHTML.indexOf("TRAE") >= 0,
+      ext.el("#legend").innerHTML.slice(0, 200));
+    ok("关闭只影响显示，批次一条没少", ext.mem[KEY].batches.length === 2, ext.mem[KEY].batches.length);
+
+    ext.el("#btnAuth").onclick();
+    var auth = ext.el("#authBody").innerHTML;
+    ok("授权弹窗仍列出关闭的平台（它是唯一的恢复入口）",
+      auth.indexOf('data-id="workbuddy"') >= 0, auth.slice(0, 400));
+    var wbSwitch = (auth.match(/<button[^>]*data-act="toggleagent" data-id="workbuddy"[^>]*>/) || [""])[0];
+    ok("关闭的平台在面板里显示为关着的开关", wbSwitch.indexOf('aria-checked="false"') >= 0, wbSwitch);
+    var traeSwitch = (auth.match(/<button[^>]*data-act="toggleagent" data-id="trae"[^>]*>/) || [""])[0];
+    ok("打开的平台在面板里显示为开着的开关", traeSwitch.indexOf('aria-checked="true"') >= 0, traeSwitch);
+
+    var sent = [];
+    ext.ctx.chrome.runtime.sendMessage = function (msg, cb) {
+      sent.push(msg);
+      if (cb) cb({ ok: true, agentId: msg.agentId, enabled: msg.enabled, sync: null, needAuth: false });
+    };
+    clickAct(ext, "#authBody", "toggleagent", "workbuddy");
+    return new Promise(function (res) { setTimeout(res, 40); }).then(function () {
+      ok("拨开关会请后台落盘并处理钩子（关掉必须卸钩子，UI 自己做不了）",
+        sent.length === 1 && sent[0].type === "SET_ENABLED"
+          && sent[0].agentId === "workbuddy" && sent[0].enabled === true, sent);
+      ok("开关状态写进存储（刷新后不会自己弹回去）",
+        ext.mem[KEY].agents.workbuddy.enabled === true, ext.mem[KEY].agents.workbuddy);
+      ok("打开后卡片回来了",
+        ext.el("#cards").innerHTML.indexOf('data-agent="workbuddy"') >= 0,
+        ext.el("#cards").innerHTML.slice(0, 300));
+      ok("打开后日历重新标上那笔",
+        ext.el("#grid").innerHTML.indexOf('data-agent="workbuddy"') >= 0,
+        ext.el("#grid").innerHTML.slice(0, 300));
+    });
+  });
+}).then(function () {
+  /* ---------- 17. 全部平台关闭（v1.1.4） ----------
+   * 卡片区空掉时只留一句话指向授权弹窗：没有补位卡、没有「添加平台」、不报隐藏数。
+   * 那句话要能真的把弹窗调起来，且弹窗里仍然列着全部平台 —— 否则空状态就是死路。 */
+  var s17 = seedDoc();
+  Object.keys(s17.agents).forEach(function (id) { s17.agents[id].enabled = false; });
+  var ui17 = createUi(s17);
+  return booted(ui17).then(function (ext) {
+    var cards = ext.el("#cards").innerHTML;
+    ok("全部关闭时卡片区给出空状态", cards.indexOf("cards-empty") >= 0, cards.slice(0, 320));
+    ok("空状态文案指向「授权与样本」", cards.indexOf("去「授权与样本」里打开") >= 0, cards.slice(0, 320));
+    ok("空状态里没有任何平台卡片", cards.indexOf("data-agent=") < 0, cards.slice(0, 320));
+    ok("空状态不留「添加平台」补位入口", cards.indexOf('data-act="addplatform"') < 0, cards.slice(0, 320));
+
+    var link = { getAttribute: function () { return "openauth"; } };
+    ext.el("#cards").onclick({
+      target: { closest: function (s) { return s === '[data-act="openauth"]' ? link : null; } }
+    });
+    var auth = ext.el("#authBody").innerHTML;
+    ok("点空状态能打开授权弹窗并列出全部平台", auth.indexOf('data-id="qoder"') >= 0, auth.slice(0, 320));
   });
 }).then(function () {
   /* 卡片排序必须走 CSS order，不能 insertBefore 搬节点：

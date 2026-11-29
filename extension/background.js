@@ -124,6 +124,29 @@ chrome.runtime.onMessage.addListener(function (msg, sender, respond) {
         function (e) { respond({ ok: false, error: String(e) }); });
       return true;
 
+    case "SET_ENABLED":
+      // 平台开关。关闭会连带卸载钩子（见 setAgentEnabled 的注释），
+      // 所以这条必须走后台，不能在 UI 里只改存储。
+      setAgentEnabled(msg.agentId, !!msg.enabled)
+        .then(function (r) { respond(r); },
+          function (e) { respond({ ok: false, error: String(e) }); });
+      return true;
+
+    case "WIPE_ALL":
+      /* 「清空本机数据重新开始」必须走后台，原因同 SET_ENABLED：文档删了不算清干净。
+       *
+       * 动态注册的 content script 存在 chrome.scripting 的注册表里，不在本文档里，
+       * 删掉存储动不到它们。清空后文档里 origin 全成 null，UI 连「解除钩子」按钮都
+       * 不会出现（未授权的行没有那个按钮），于是这些脚本会一直注册着：用户正常访问
+       * trae.cn 时照样注入、照样写 captures，还会把 fetchMode 从 unauthorized 改回
+       * capture —— "清空"之后数据一点点长回来，是最难解释的那种 bug。
+       *
+       * 按前缀扫注册表而不是按文档里的 origin 逐个注销：清空时需要的恰恰是"把不认识的
+       * 也一起卸掉"，凭旧文档枚举会漏掉文档已经被改坏/删掉的那些。 */
+      wipeAll().then(function (r) { respond(r); },
+        function (e) { respond({ ok: false, error: String(e) }); });
+      return true;
+
     case "REFRESH_CAPTURES":
       // 截获只是拿到新样本，日历上的数字要靠 adapter + merge 才会变。
       // 这里截获成功后顺手对该平台跑一次 syncOne，让「刷新余额」一步到位，
@@ -1616,7 +1639,100 @@ function syncOne(agentId, now) {
 }
 
 /**
- * UI 的「立即同步」不带 agentId：一次跑完所有已授权且有 adapter 的平台。
+ * 平台开关。
+ *
+ * 关闭是一个比"同步时跳过它"更重的动作，必须连带把钩子卸掉：动态注册的
+ * content script 跨浏览器重启保留，只要还挂在注册表里，用户正常访问这个平台时
+ * 它就会继续注入、继续把响应写进 captures —— 界面上看不见，采集还在发生。
+ * 那正是这个开关要否认的事，所以「关」= unregister + hookActive=false，
+ * 而不是只从同步列表里划掉。
+ *
+ * 开启不清数据：批次和样本原样留着，syncOne 立刻能把它们重新算回日历。
+ * 这里刻意不做网络请求——开一个平台不该顺带开一个标签页，也不该抢焦点。
+ * 要活数据时用户点「刷新余额」或「立即同步」，那两处语义明确、有进度反馈。
+ */
+/**
+ * 「清空本机数据重新开始」的后半段：先把注入注册表里属于本扩展的脚本全卸掉，再清文档。
+ *
+ * 为什么按前缀扫注册表，而不是拿文档里的 origin 逐个注销：清空时恰恰要连"文档里已经
+ * 认不出来"的也一起卸。旧文档被改坏、origin 被清空、甚至 agent 配置已经不存在的注册项，
+ * 都只有注册表自己知道。credit-main-* / credit-relay-* 是本扩展唯一的注入前缀
+ * （见 idsFor），扫它们不会误伤别的扩展里的东西——注册表本来就是按扩展隔离的。
+ *
+ * 顺序同开关：先卸后清。反过来的话，中途失败会留下"文档已经空了、钩子还挂着"的状态——
+ * 那时 origin 全没了，UI 上连「解除钩子」都点不到，用户没有任何办法自救。
+ */
+function unregisterAllHooks() {
+  if (!chrome.scripting || !chrome.scripting.getRegisteredContentScripts) {
+    return Promise.resolve({ removed: 0, unsupported: true });
+  }
+  return chrome.scripting.getRegisteredContentScripts().then(function (list) {
+    var ids = (list || []).map(function (s) { return s && s.id; })
+      .filter(function (id) { return id && /^credit-(main|relay)-/.test(id); });
+    if (!ids.length) return { removed: 0 };
+    return chrome.scripting.unregisterContentScripts({ ids: ids }).then(function () {
+      return { removed: ids.length };
+    }, function () { return { removed: 0 }; });
+  }, function () {
+    // 拿不到注册表（旧版内核）不算失败：文档还是要清，只是钩子可能留下。
+    return { removed: 0, unsupported: true };
+  });
+}
+
+function wipeAll() {
+  return unregisterAllHooks().then(function (r) {
+    return CreditStore.wipe().then(function () {
+      return { ok: true, removed: r.removed, hooksUnsupported: !!r.unsupported };
+    });
+  });
+}
+
+function setAgentEnabled(agentId, on) {
+  return CreditStore.load().then(function (doc) {
+    var a = doc.agents && doc.agents[agentId];
+    if (!a) return { ok: false, error: "未知平台" };
+
+    var origin = a.origin;
+    var wasHooked = a.hookActive === true;
+    var hasCaptures = (doc.captures || []).some(function (c) { return c && c.agentId === agentId; });
+    // 没地址也没走直读 = 还没授权过。开关能打开，但界面上只会有空卡，
+    // 得告诉用户下一步是去授权，而不是让他对着一个空卡片猜。
+    var needAuth = !a.origin && a.fetchMode !== "direct";
+
+    // 关：先把钩子拆了再落状态。顺序不能反——先写 enabled=false 再拆，
+    // 中途失败会留下「界面上关了、钩子还在」的状态，比单纯失败更糟。
+    var detach = (!on && origin) ? unregister(origin) : Promise.resolve(null);
+
+    return detach.then(function () {
+      return CreditStore.update(function (d) {
+        var t = d.agents && d.agents[agentId];
+        if (!t) return;
+        t.enabled = !!on;
+        if (!on) {
+          t.hookActive = false;
+          // 正在等授权的会话也一并取消：平台都关了，再挂着一个「等待登录」
+          // 只会让人以为它还活着。
+          t.authPending = null;
+        }
+      });
+    }).then(function () {
+      if (!on || !hasCaptures) return null;
+      // 用已有样本重算一次，关掉期间被隐藏的批次立刻回到日历上。
+      // syncOne 失败不改变"开关已打开"这个事实，所以吞掉错误。
+      return syncOne(agentId, new Date()).then(function (r) { return r; },
+        function () { return null; });
+    }).then(function (sync) {
+      return {
+        ok: true, agentId: agentId, enabled: !!on,
+        unregistered: !on && wasHooked,
+        needAuth: !!needAuth, sync: sync || null
+      };
+    });
+  });
+}
+
+/**
+ * UI 的「立即同步」不带 agentId：一次跑完所有开着的、已授权且有 adapter 的平台。
  * 没 adapter 的平台只在结果里说明原因，不写空数据——这是需求里定的硬规则。
  *
  * v0.3.19：显式点「立即同步」= 用户此刻就要活数据，所以没装常驻钩子的平台也会
@@ -1645,13 +1761,23 @@ function syncAll(now) {
     });
     if (!ids.length) {
       var authed = Object.keys(doc.agents).filter(function (id) {
-        return doc.agents[id].fetchMode === "capture" || doc.agents[id].fetchMode === "direct";
+        var a = doc.agents[id];
+        // 只算开着的平台：全都关掉时说「已授权 3 个平台」会让人以为还有东西没抓。
+        return a.enabled !== false
+          && (a.fetchMode === "capture" || a.fetchMode === "direct");
+      });
+      // 一个平台都没开时说「还没有授权任何平台」是误导：用户可能授权过，只是把开关关了。
+      var allOff = Object.keys(doc.agents).every(function (id) {
+        return doc.agents[id].enabled === false;
       });
       return {
         ok: false, reason: "no-adapter", ran: [],
-        message: authed.length
-          ? "已授权 " + authed.length + " 个平台，但字段映射还没写。导出捕获样本给我，我按样本写 adapters。"
-          : "还没有授权任何平台。请先在「授权与样本」里走授权截获。"
+        message: allOff
+          // 不能说"所有平台都已关闭"：新装和清空之后也是这个状态，那时一个都没关过。
+          ? "还没有启用任何平台。到「授权与样本」里打开你想监控的平台。"
+          : authed.length
+            ? "已授权 " + authed.length + " 个平台，但字段映射还没写。导出捕获样本给我，我按样本写 adapters。"
+            : "还没有授权任何平台。请先在「授权与样本」里走授权截获。"
       };
     }
     emitSyncProgress({ type: "SYNC_PROGRESS", phase: "start", total: ids.length });

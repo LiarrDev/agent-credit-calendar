@@ -36,3 +36,6 @@ credit-calendar-*.json
 # 本地安装的 Qoder skill（不入库，各人自行安装）
 .qoder/
 skills-lock.json
+
+# 布局确认页：用真实 CSS 渲染的静态副本，随代码改动会失真，不入库
+preview/

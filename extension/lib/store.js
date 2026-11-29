@@ -23,7 +23,16 @@
         // Qoder 这类已知接口的平台直接用 direct；其余平台仍从未授权开始。
         fetchMode: a.fetchMode || "unauthorized",
         origin: a.origin || null,
-        enabled: true,
+        // 平台开关：关掉 = 卡片不渲染、日历不标点、不参与同步、钩子一并卸掉。
+        // **出厂一律关闭**，包括直读平台。理由有两条：
+        //   ① 开关要解决的是"没在用却占着界面"，而清空之后、新装之初，任何一家都还没有
+        //      数据 —— 一张写着「暂无余额数据」的卡不算"装完就能用"，它就是干扰本身。
+        //      代码里也没有任何自动同步（lazySyncDays 至今没有调用方），所以"直读平台
+        //      默认开着 = 装完就有一张能出数的卡"这个前提本来就不成立。
+        //   ② 出厂值只能有一处。清空 = 删文档，删完重建也走这里；两处各写一套规则，
+        //      迟早漂移成"清空之后平台又自己亮了"（v1.1.4 就是这么出的 bug）。
+        // 用户拨过一次之后以存储为准（见 migrate 的兜底：有 origin 或有批次 → 开）。
+        enabled: false,
         lastSyncAt: null, lastError: null,
         // 授权会话：点「授权」后先记一笔等待，截到目标接口时后台自动收尾。
         // 存进文档而不是内存，MV3 的 service worker 被回收后等待状态也不会丢。
@@ -65,6 +74,16 @@
     d.ui = Object.assign({ view: null, sel: null, edit: null, wasted: null }, (doc && doc.ui) || {});
     // agent 配置以代码里的 AGENTS 为准，存储里只留用户可改的字段
     var base = defaults().agents;
+    /* 老文档（v1.1.3 之前）根本没有 enabled 字段。一律落成 true 会让升级后突然多出
+     * 三张"暂无余额数据"的空卡——那正是这个开关要消掉的东西。所以按"有没有真正
+     * 用过这一家"补齐：已授权（有 origin）或已经有批次的继续显示，其余保持出厂值（关）。
+     * 这一条也保住了老用户：直读平台的 origin 是 migrate 强制写入的，所以只要存储里
+     * 有过一份文档，Qoder 就会命中 saved.origin 而保持打开。
+     * 用户拨过开关之后，存储里的布尔值就是唯一事实，任何时候都不再覆盖。 */
+    var used = {};
+    if (Array.isArray(doc && doc.batches)) {
+      doc.batches.forEach(function (b) { if (b && b.agent) used[b.agent] = true; });
+    }
     Object.keys(base).forEach(function (id) {
       var saved = (doc && doc.agents && doc.agents[id]) || {};
       // direct 是代码级取数方式，不由旧存储状态决定。Qoder 从 v0.3 起强制直读：
@@ -77,6 +96,12 @@
         consoleUrl: isDirect ? base[id].consoleUrl : (saved.consoleUrl || base[id].consoleUrl),
         fetchMode: isDirect ? "direct" : (saved.fetchMode || base[id].fetchMode),
         origin: isDirect ? base[id].origin : (saved.origin || null),
+        /* 开关状态必须显式搬过来。Object.assign 的第二个参数里没有这个键时，
+         * base[id] 的默认值会原样留着 —— 于是每次 load() 都把用户关掉的平台又打开，
+         * 表现为"拨完刷新一下就自己弹回去"，开关是假的。 */
+        enabled: typeof saved.enabled === "boolean"
+          ? saved.enabled
+          : (base[id].enabled === true || !!saved.origin || !!used[id]),
         // endpoint 是**运行时事实**（这一家真正读到的接口），不该每次 load 被抹掉：
         // 直读流水线和 syncOne 都会写它，抹成 null 就成了只写不读的字段，诊断页对
         // Qoder 永远显示「未记录」。唯一例外是 Qoder 从钩子迁到直读的那一次——
@@ -161,6 +186,16 @@
     return run;
   }
 
+  /**
+   * 清空全部本机数据 = 删掉这一份文档。
+   *
+   * 为什么可以只删：出厂值只有一处（defaults 里 `enabled: false`），删完重新 load 出来
+   * 的就是"四家全关、没有批次"的空白状态。早先的写法是删完再补写一份全关的空白文档，
+   * 那是在替 defaults 打补丁 —— 出厂值说"直读平台开着"、清空说"全关"，两套规则迟早
+   * 漂移，v1.1.4 的"清空后 Qoder 还亮着"就是这么来的。
+   *
+   * 钩子不在这里处理：注册表不在文档里（见 background.js 的 unregisterAllHooks）。
+   */
   function wipe() {
     if (hasChrome) return chrome.storage.local.remove(KEY);
     try { localStorage.removeItem(KEY); } catch (e) {}

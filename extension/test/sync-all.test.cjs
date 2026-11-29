@@ -133,6 +133,15 @@ function createExt(seed, wbStatus) {
         if (o && o.ids) log.unregistered.push(o.ids.slice());
         return Promise.resolve();
       },
+      // 「清空」按前缀扫注册表。预置两条本扩展的 + 一条别人的，
+      // 用来钉住"只卸自己的、不碰别人的"。
+      getRegisteredContentScripts: function () {
+        return Promise.resolve([
+          { id: "credit-main-www-trae-cn" },
+          { id: "credit-relay-www-trae-cn" },
+          { id: "some-other-extension-helper" }
+        ]);
+      },
       executeScript: function (opts) {
         var url = tabUrl[opts && opts.target && opts.target.tabId] || "";
         if (url.indexOf("qoder.com") >= 0) return Promise.resolve([{ result: sendResult(QODER_BODY) }]);
@@ -183,7 +192,13 @@ function createExt(seed, wbStatus) {
     });
   }
 
-  return { mem: mem, log: log, sync: sync };
+  function wipe() {
+    return new Promise(function (resolve) {
+      listeners.forEach(function (fn) { fn({ type: "WIPE_ALL" }, {}, resolve); });
+    });
+  }
+
+  return { mem: mem, log: log, sync: sync, wipe: wipe, ctx: ctx };
 }
 
 function seedWith(wbHookActive, captures) {
@@ -194,7 +209,10 @@ function seedWith(wbHookActive, captures) {
         id: "workbuddy", name: "WorkBuddy", unit: "credits",
         origin: "https://www.workbuddy.cn", consoleUrl: WB_PAGE,
         fetchMode: "capture", hookActive: wbHookActive, endpoint: null, enabled: true
-      }
+      },
+      // 出厂是所有平台全关（v1.1.5），这里显式打开 Qoder，模拟"用户自己拨开了直读平台"：
+      // 这个文件要同时覆盖"直读不经钩子"和"截获平台走临时钩子"两条路，只留一家就测不全。
+      qoder: { enabled: true }
     },
     settings: { threshold: 14, staleDays: 7, lazySyncDays: 3 },
     lastSyncAt: null, ui: {}
@@ -289,7 +307,41 @@ function main() {
         });
       });
     });
-  }).then(progressChecks);
+  }).then(progressChecks).then(wipeChecks);
+}
+
+/* 「清空本机数据重新开始」必须连注入脚本一起卸。
+ *
+ * 钩子存在 chrome.scripting 的注册表里，不在文档里；只删文档的话它们会一直注册着，
+ * 用户正常访问该平台时照样注入、照样写 captures，而清空后 origin 已经没了，
+ * 界面上连「解除钩子」都点不到 —— 数据会一点点长回来，是最难解释的那种 bug。 */
+function wipeChecks() {
+  console.log("--- 场景 6：清空本机数据连钩子一起卸（v1.1.5）");
+  var ext = createExt(seedWith(true));
+  return ext.wipe().then(function (r) {
+    ok("清空：后台报告成功", !!(r && r.ok), r);
+    ok("清空：只卸本扩展按前缀登记的脚本（2 条，不碰别人的）",
+      r && r.removed === 2 && (ext.log.unregistered[0] || []).length === 2, r);
+    ok("清空：注册表里别人的脚本没被动",
+      (ext.log.unregistered[0] || []).every(function (id) { return /^credit-(main|relay)-/.test(id); }),
+      ext.log.unregistered[0]);
+
+    var doc = ext.mem[KEY] || {};
+    /* 清空就是删掉整份文档：出厂值只有一处（defaults 全关），重建必然是空白全关，
+     * 不需要再补写一份"空白文档" —— 两套规则会漂移，那正是上一版的 bug。 */
+    ok("清空：整份文档被删掉", ext.mem[KEY] === undefined, Object.keys(ext.mem));
+    var rebuilt = ext.ctx.CreditStore.migrate(null);
+    ok("清空后重建：批次与样本归零",
+      rebuilt.batches.length === 0 && rebuilt.captures.length === 0, rebuilt.batches);
+    ok("清空后重建：四家开关全关",
+      Object.keys(rebuilt.agents).every(function (id) { return rebuilt.agents[id].enabled === false; }),
+      Object.keys(rebuilt.agents).map(function (id) { return id + ":" + rebuilt.agents[id].enabled; }));
+    ok("清空后重建：钩子标记全清",
+      Object.keys(rebuilt.agents).every(function (id) { return rebuilt.agents[id].hookActive !== true; }),
+      Object.keys(rebuilt.agents).map(function (id) { return id + ":" + rebuilt.agents[id].hookActive; }));
+    ok("清空：旧文档不再有残留（doc 为空时只读到默认值）",
+      (doc.batches || []).length === 0, doc.batches);
+  });
 }
 
 function progressChecks() {

@@ -129,6 +129,17 @@
   /* ---------- 派生 ---------- */
 
   function ORDER() { return AG.AGENTS.map(function (a) { return a.id; }); }
+  /* 主界面只渲染开关打开的平台。
+   *
+   * 刻意和 ORDER() 分开，而不是让 ORDER() 自己过滤：授权弹窗必须保持全量 ——
+   * 关掉的平台从卡片、日历、图例里全部消失之后，改回来只能走顶部的「授权与样本」，
+   * 那个弹窗一旦跟着过滤，这些平台就彻底没了入口。
+   * 两处共用一个"已过滤"的列表，等于把恢复路径一起删掉。 */
+  function isShown(id) {
+    var a = doc && doc.agents && doc.agents[id];
+    return !a || a.enabled !== false;
+  }
+  function READ_ORDER() { return ORDER().filter(isShown); }
   function colorOf(id) { var a = AG.byId(id); return a ? a.color : "#888"; }
   function openConsole(id) {
     var a = AG.byId(id);
@@ -182,8 +193,9 @@
   function expiringOn(dayStr, includeHidden) {
     // 月历只拿已返回余额；日明细传 includeHidden，保留未返回项及原因，仍能进入编辑。
     // 同一天里按精确到期时刻先后排（未知时刻靠日末），与「即将到期」用同一把尺子。
+    // 关掉的平台整条不参与：它的数据还在存储里，只是不该再占日历。
     return doc.batches.filter(function (b) {
-      if (isGone(b) || b.expiresAt !== dayStr) return false;
+      if (isGone(b) || b.expiresAt !== dayStr || !isShown(b.agent)) return false;
       return includeHidden || hasReturnedBalance(b);
     }).sort(compareExpiry);
   }
@@ -198,7 +210,7 @@
   function upcoming() {
     var lim = doc.settings.threshold;
     return doc.batches.filter(function (b) {
-      if (!hasReturnedBalance(b) || isExpired(b)) return false;
+      if (!hasReturnedBalance(b) || isExpired(b) || !isShown(b.agent)) return false;
       var d = N.daysLeft(b.expiresAt, TODAY); return d != null && d >= 0 && d <= lim;
     }).sort(compareExpiry);
   }
@@ -239,9 +251,11 @@
     if (!IS_EXT) {
       msgs.push("当前是 <b>file:// 预览模式</b>：授权与抓取不可用，日历与批次编辑照常工作。装进浏览器后这里会变成授权入口。");
     }
-    var conf = doc.batches.filter(function (b) { return b.conflict; }).length;
+    // 冲突数与"没授权"提示都只算开着的平台：关掉的平台不该在顶部继续喊话，
+    // 否则用户看到一个点不进去的警告，只会去找那笔根本不显示的批次。
+    var conf = doc.batches.filter(function (b) { return b.conflict && isShown(b.agent); }).length;
     if (conf) msgs.push("有 <b>" + conf + " 笔</b>积分的抓取值和你手填的值不一致，等你裁决（点卡片上的黄色标记）。");
-    var unauth = ORDER().filter(function (a) {
+    var unauth = READ_ORDER().filter(function (a) {
       var ag = doc.agents[a];
       // 正在等登录的平台不算「没授权」，否则用户会同时看到「等待授权」和「还没授权」
       return ag.fetchMode === "unauthorized" && !authPendingLive(ag);
@@ -477,8 +491,43 @@
     applyBalance(el.querySelector(".balance"), id, val);
   }
 
+  /* 一个平台都没启用时的空状态。
+   *
+   * 卡片区平时不保留任何「添加平台」入口：那本身也是一块和数据无关的占位，
+   * 与"关掉就不该看见"是同一条规则。只有全部关掉（含新装、清空之后）这一整块真的
+   * 空了，才给一句话，指到授权弹窗 —— 那是唯一能改开关的地方，也是此刻唯一有意义的
+   * 动作。
+   *
+   * 文案不能说"所有平台都已关闭"：新装用户一个都没关过，那是在替他说一件没发生的事。
+   * "没有启用任何平台"对新装、对清空都成立。 */
+  function cardsEmptyInner() {
+    return '<span class="ce-tx">没有启用任何平台</span>'
+      + '<button type="button" class="ce-link" data-act="openauth">去「授权与样本」里打开</button>';
+  }
+
+  function renderCardsEmpty(host, canPatch) {
+    var want = cardsEmptyInner();
+    if (!canPatch) {
+      host.innerHTML = '<div class="cards-empty" data-slot="empty">' + want + "</div>";
+      return;
+    }
+    var node = null, i;
+    for (i = host.children.length - 1; i >= 0; i--) {
+      var c = host.children[i];
+      if (c.getAttribute("data-slot") === "empty") node = c;
+      else if (c.getAttribute("data-agent")) host.removeChild(c);
+    }
+    if (!node) {
+      node = document.createElement("div");
+      node.className = "cards-empty";
+      node.setAttribute("data-slot", "empty");
+      host.appendChild(node);
+    }
+    if (node.innerHTML !== want) node.innerHTML = want;
+  }
+
   function renderCards() {
-    var list = ORDER().map(agentSummary);
+    var list = READ_ORDER().map(agentSummary);
     list.sort(function (x, y) {
       var dx = x.soonest ? N.daysLeft(x.soonest.expiresAt, TODAY) : 1e9;
       var dy = y.soonest ? N.daysLeft(y.soonest.expiresAt, TODAY) : 1e9;
@@ -489,6 +538,8 @@
     /* 测试里的 DOM 桩没有 children/insertBefore，退回整块重写 */
     var canPatch = !!(host.children && host.insertBefore && document.createElement
       && document.createElement("div").childNodes);
+
+    if (!list.length) { renderCardsEmpty(host, canPatch); return; }
 
     if (!canPatch) {
       host.innerHTML = list.map(cardInner).join("");
@@ -520,11 +571,14 @@
       el.style.setProperty("--c", colorOf(s.agent));
       patchCard(el, cardInner(s), s.agent);
     }
-    /* 多余的卡片按 agent 精确摘掉：DOM 顺序已经不等于视觉顺序，不能再按 lastChild 砍 */
+
+    /* 多余节点按标记精确摘掉：DOM 顺序已经不等于视觉顺序，不能再按 lastChild 砍。
+     * data-slot="empty" 是「全部关掉」时留下的说明块，有卡片回来时一并摘掉。 */
     var keep = {};
     for (i = 0; i < list.length; i++) keep[list[i].agent] = true;
     for (i = host.children.length - 1; i >= 0; i--) {
       var c = host.children[i];
+      if (c.getAttribute("data-slot") === "empty") { host.removeChild(c); continue; }
       if (!keep[c.getAttribute("data-agent")]) host.removeChild(c);
     }
   }
@@ -544,7 +598,7 @@
   function renderCal() {
     var y = view[0], mo = view[1];
     var inMonth = doc.batches.filter(function (b) {
-      if (!hasReturnedBalance(b)) return false;
+      if (!hasReturnedBalance(b) || !isShown(b.agent)) return false;
       var d = N.parseYmd(b.expiresAt); return d && d.getFullYear() === y && d.getMonth() === mo;
     }).length;
     $("#moTitle").innerHTML = y + " 年 " + (mo + 1) + " 月<span>" + inMonth + " 笔到期</span>";
@@ -610,10 +664,15 @@
   }
 
   function renderLegend() {
-    $("#legend").innerHTML = ORDER().map(function (a) {
-      return '<span class="lg" style="--c:' + colorOf(a) + '"><span class="dot"></span>'
-        + esc((doc.agents[a] || {}).name || a) + "（" + unitLabel((doc.agents[a] || {}).unit || "credits") + "）</span>";
-    }).join("") + '<span class="lg" style="margin-left:auto;color:var(--ink-3)">仅标当日到期 · 同平台合并展示 · 未返回的余额不显示（明细内注明原因）</span>';
+    var ids = READ_ORDER();
+    $("#legend").innerHTML = (ids.length
+      ? ids.map(function (a) {
+          return '<span class="lg" style="--c:' + colorOf(a) + '"><span class="dot"></span>'
+            + esc((doc.agents[a] || {}).name || a) + "（" + unitLabel((doc.agents[a] || {}).unit || "credits") + "）</span>";
+        }).join("")
+      // 全关掉时图例不该只剩一句灰色提示，得说清楚怎么把它们放回来
+      : '<span class="lg" style="color:var(--ink-3)">没有显示中的平台</span>')
+      + '<span class="lg" style="margin-left:auto;color:var(--ink-3)">仅标当日到期 · 同平台合并展示 · 未返回的余额不显示（明细内注明原因）</span>';
   }
 
   /* ---------- 即将到期 ---------- */
@@ -677,6 +736,9 @@
     var box = $("#detail");
     if (edit) return renderEdit(box, byId(edit));
     var t = listTarget();
+    // 面板指向的平台刚被关掉：它已经不在界面上了，这个列表页跟着收起，
+    // 否则会出现"点不回去的已用尽明细"。
+    if (t && !isShown(t.agent)) { wasted = null; t = null; }
     if (t) return t.kind === "gone" ? renderGone(box, t.agent) : renderWasted(box, t.agent);
 
     if (sel) {
@@ -918,6 +980,28 @@
       + ORDER().map(function (id) {
           var staticAgent = AG.byId(id);
           var a = doc.agents[id], m = AG.MODE_LABEL[a.fetchMode] || ["未知", "u"];
+          var on = a.enabled !== false;
+          /* 开关放在行首、和右侧操作组分开：它管的是"要不要这一家"，
+           * 右边的按钮管的是"这一家取数通不通"。混成一排会让人分不清
+           * 「关了开关还要不要点解除钩子」——那个问题本来就不该存在。 */
+          var sw = '<button type="button" class="sw" role="switch"'
+            + ' aria-checked="' + (on ? "true" : "false") + '"'
+            + ' data-act="toggleagent" data-id="' + id + '"'
+            + ' title="' + (on
+                ? "关闭后不显示该平台数据，也不再请求同步"
+                : "打开后显示该平台数据，并允许同步") + '"'
+            + ' aria-label="' + esc(a.name) + (on ? "：已开启，点击关闭" : "：已关闭，点击开启") + '">'
+            + '<span aria-hidden="true"></span></button>';
+
+          // 关闭态整行收敛成一句说明：没开通的平台不需要授权、刷新、看样本，
+          // 那几个按钮摆着只会诱导误点，也让"关掉"这件事看起来没关干净。
+          if (!on) {
+            return '<div class="arow off" style="--c:' + colorOf(id) + '">'
+              + sw
+              + '<div class="an"><i></i>' + esc(a.name) + "</div>"
+              + '<div class="hintline" style="margin-top:8px">已关闭 · 不显示数据、不采集；已有批次仍在本机</div>'
+              + "</div>";
+          }
           var caps = (doc.captures || []).filter(function (c) { return c.agentId === id; });
           // captures 数组不保证按时间排序，取最新要自己比一遍
           var newest = caps.reduce(function (m, c) {
@@ -964,6 +1048,7 @@
             btns += ' <button class="mini" data-act="unhook" data-id="' + id + '">解除钩子</button>';
           }
           return '<div class="arow" style="--c:' + colorOf(id) + '">'
+            + sw
             + '<div class="an"><i></i>' + esc(a.name) + "</div>"
             + '<div><input type="url" data-url="' + id + '" value="'
             + esc(a.consoleUrl || "") + '" readonly'
@@ -1321,12 +1406,33 @@
         wipeArmed = true; renderFoot();
         clearTimeout(wipeTimer);
         wipeTimer = setTimeout(function () { wipeArmed = false; renderFoot(); }, 5000);
-        toast("这一步会删掉全部批次、捕获样本和四个平台的授权配置，无法撤销。要留底就先「导出全部数据」。");
+        toast("这一步会删掉全部批次、捕获样本、四个平台的授权配置和已装的钩子，无法撤销。要留底就先「导出全部数据」。");
         return;
       }
       clearTimeout(wipeTimer); wipeArmed = false;
-      Store.wipe().then(function () { location.reload(); });
+      wipeEverything().then(function () { location.reload(); });
     };
+  }
+
+  /* 清空要走后台：钩子挂在 chrome.scripting 的注册表里，不在文档里，UI 删不掉它。
+   *
+   * 但**不等它应答**。后台可能刚好被 MV3 回收，等一个不会来的回调就是"点了没反应"，
+   * 而这是用户已经确认过一次的不可逆操作，卡在这里最难受。消息发出去就不管了，
+   * 本地立刻写空白文档 —— 两边写的都是同一份全关的空文档，重复写是幂等的；
+   * 后台那边继续把钩子卸完，卸钩子失败也不影响"数据已经清了"这个结果。 */
+  function wipeEverything() {
+    var canMsg = typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage
+      && chrome.runtime.id;
+    if (canMsg) {
+      try {
+        chrome.runtime.sendMessage({ type: "WIPE_ALL" }, function () {
+          // 读一下 lastError：不读的话控制台会挂一条 "Unchecked runtime.lastError"，
+          // 而且这条错误在用户什么都没做错时出现，最容易被当成真的出事了。
+          void (chrome.runtime.lastError && chrome.runtime.lastError.message);
+        });
+      } catch (e) { /* 后台不在，本地清空照做 */ }
+    }
+    return Store.wipe();
   }
 
   /* 上限必须装得下自己的导出：60 条样本 × 单条 200,000 字符，UTF-8 与 JSON
@@ -1428,6 +1534,9 @@
   /* ---------- 事件 ---------- */
 
   $("#cards").addEventListener("click", function (e) {
+    // 全部关掉时的说明块：这里是唯一还留在主界面上、能走到开关的入口。
+    var ap = e.target.closest('[data-act="openauth"]');
+    if (ap) { authOpen = true; authView = null; renderAuth(); return; }
     var rf = e.target.closest('[data-act="refresh"]');
     if (rf) { refreshAgent(rf.getAttribute("data-id")); return; }
     var cn = e.target.closest('[data-act="console"]');
@@ -1856,9 +1965,63 @@
       });
       return;
     }
+    if (act === "toggleagent") { toggleAgent(id); return; }
     if (act === "auth") { doAuthorize(id); return; }
     if (act === "reauth") { refreshAgent(id); return; }
   });
+
+  /**
+   * 平台开关。
+   *
+   * 乐观更新：先在内存里改、立刻重画，再让后台落盘。开关是即时反馈的控件，
+   * 等一个 round-trip 才动会显得"没点上"。
+   *
+   * 但"关掉"这件事必须交给后台：拆钩子（unregisterContentScripts）UI 做不到，
+   * 而只改 enabled 不拆钩子会留下最糟的状态 —— 界面上看不见这个平台了，
+   * 用户正常访问它时脚本照样注入、照样采样本。
+   */
+  function toggleAgent(id) {
+    var st = doc.agents[id];
+    if (!st) return;
+    var name = (AG.byId(id) || {}).name || id;
+    var on = st.enabled === false;   // 目标状态：当前是关的，那这次就是打开
+
+    commit(function (f) {
+      var a = f.agents[id];
+      if (!a) return;
+      a.enabled = on;
+      if (!on) { a.hookActive = false; a.authPending = null; }
+    });
+    // 卡片、图例、日历格子、授权弹窗里的这一行都要跟着变
+    render();
+
+    if (!IS_EXT) { toast(on ? "已打开（预览模式不会真的抓取）" : "已关闭"); return; }
+
+    chrome.runtime.sendMessage({ type: "SET_ENABLED", agentId: id, enabled: on }, function (r) {
+      if (chrome.runtime.lastError) { toast("后台没响应：" + chrome.runtime.lastError.message); return; }
+      if (!r || r.ok === false) { toast("开关没生效：" + ((r && r.error) || "未知错误")); return; }
+      if (on) {
+        var s = r.sync;
+        if (s && s.ok) {
+          var n = (s.added || 0) + (s.updated || 0);
+          toast(n ? "已打开 " + name + "，用本机样本重算回 " + n + " 笔"
+                  : "已打开 " + name + "，现有数据没有变化");
+        } else if (s && s.message) {
+          // 有样本但算不出来（多半是 adapter 还没写）：说清断在哪，别让人以为开关坏了
+          toast("已打开 " + name + "，但没能算进日历：" + s.message);
+        } else if (r.needAuth) {
+          toast("已打开 " + name + "。还没授权，点这一行的「授权」取一次数据");
+        } else {
+          toast("已打开 " + name + "。还没有可用样本，点「刷新余额」取一次");
+        }
+      } else {
+        toast(r.unregistered
+          ? "已关闭 " + name + "：常驻钩子一起卸了，之后不再注入、不再采集"
+          : "已关闭 " + name);
+      }
+      render();
+    });
+  }
 
   /**
    * 刷新期间置灰「刷新余额」。后台有互斥（repeated click 会被拒），但按钮不 disable
