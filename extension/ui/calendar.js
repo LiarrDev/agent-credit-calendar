@@ -141,6 +141,19 @@
   }
   function READ_ORDER() { return ORDER().filter(isShown); }
   function colorOf(id) { var a = AG.byId(id); return a ? a.color : "#888"; }
+  /* 平台 logo：标识，不承担颜色编码（平台色仍由左侧色条/圆点给）。
+   * Qoder 原图是黑色字形，暗色模式下由 CSS 反相成浅色，见 calendar.css。 */
+  var LOGOS = {
+    qoder: "logos/qoder.svg",
+    trae: "logos/trae.svg",
+    workbuddy: "logos/workbuddy.svg",
+    lobsterai: "logos/lobsterai.svg"
+  };
+  function logoOf(id) {
+    if (!LOGOS[id]) return "";
+    return '<img class="plogo plogo-' + id + '" src="' + LOGOS[id]
+      + '" alt="" aria-hidden="true" width="16" height="16" decoding="async">';
+  }
   function openConsole(id) {
     var a = AG.byId(id);
     if (a && a.consoleUrl) window.open(a.consoleUrl, "_blank", "noopener");
@@ -423,7 +436,7 @@
       cd = '<span class="cd ' + k + '">' + (d === 0 ? "今天到期" : "还有 " + d + " 天") + "</span>";
     }
     return '<div class="card-head"><button type="button" class="agent-name" data-act="console" data-agent="' + s.agent + '" title="打开 ' + esc(s.name) + ' 后台">'
-      + esc(s.name) + '<span class="ext" aria-hidden="true">↗</span></button>'
+      + logoOf(s.agent) + esc(s.name) + '<span class="ext" aria-hidden="true">↗</span></button>'
       + '<span class="card-acts">'
       + (IS_EXT
         ? '<button type="button" class="card-refresh" data-act="refresh" data-id="' + s.agent
@@ -668,7 +681,7 @@
     $("#legend").innerHTML = (ids.length
       ? ids.map(function (a) {
           return '<span class="lg" style="--c:' + colorOf(a) + '"><span class="dot"></span>'
-            + esc((doc.agents[a] || {}).name || a) + "（" + unitLabel((doc.agents[a] || {}).unit || "credits") + "）</span>";
+            + logoOf(a) + esc((doc.agents[a] || {}).name || a) + "（" + unitLabel((doc.agents[a] || {}).unit || "credits") + "）</span>";
         }).join("")
       // 全关掉时图例不该只剩一句灰色提示，得说清楚怎么把它们放回来
       : '<span class="lg" style="color:var(--ink-3)">没有显示中的平台</span>')
@@ -998,7 +1011,7 @@
           if (!on) {
             return '<div class="arow off" style="--c:' + colorOf(id) + '">'
               + sw
-              + '<div class="an"><i></i>' + esc(a.name) + "</div>"
+              + '<div class="an">' + logoOf(id) + esc(a.name) + "</div>"
               + '<div class="hintline" style="margin-top:8px">已关闭 · 不显示数据、不采集；已有批次仍在本机</div>'
               + "</div>";
           }
@@ -1049,7 +1062,7 @@
           }
           return '<div class="arow" style="--c:' + colorOf(id) + '">'
             + sw
-            + '<div class="an"><i></i>' + esc(a.name) + "</div>"
+            + '<div class="an">' + logoOf(id) + esc(a.name) + "</div>"
             + '<div><input type="url" data-url="' + id + '" value="'
             + esc(a.consoleUrl || "") + '" readonly'
             + ' title="后台地址由扩展预置，面板内不支持修改">'

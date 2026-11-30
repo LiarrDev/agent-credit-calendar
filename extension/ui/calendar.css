@@ -146,6 +146,8 @@
     --sh-float:0 18px 48px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.4);
     --sh-card-hover:0 6px 18px rgba(0,0,0,.45);
     --sh-knob:0 1px 2px rgba(0,0,0,.5),0 1px 1px rgba(0,0,0,.35);
+
+    --logo-qoder-filter:invert(1);
   }
 }
 
@@ -268,6 +270,14 @@ button.mini.primary,button.mini.primary:hover{color:var(--on-accent)}
 .agent-name:hover{color:var(--action-ink);text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1.5px}
 .agent-name .ext{font-size:var(--t-xs);line-height:1;color:var(--ink-3);font-weight:500}
 .agent-name:hover .ext{color:var(--action-ink)}
+
+/* 平台 logo：16px 的品牌标识，只负责"这是哪一家"；平台色仍由色条/圆点承担。
+   Qoder 原图是黑色字形，暗色下靠 token 反相，避免在深底上消失。 */
+.plogo{width:16px;height:16px;flex:none;display:block;object-fit:contain}
+.agent-name .plogo{margin-right:4px}
+/* TRAE 原图是横向气泡（约 1.4:1），放进正方形容器后只剩 11px 高，看着比别家轻一档 */
+.plogo-trae{width:18px;height:18px}
+.plogo-qoder{filter:var(--logo-qoder-filter,none)}
 
 /* 状态胶囊：一档底色一档字色，全部 5:1 以上 */
 .chip{
@@ -419,6 +429,7 @@ button.mini.primary,button.mini.primary:hover{color:var(--on-accent)}
 .legend{display:flex;gap:var(--s4);flex-wrap:wrap;padding:var(--s3) var(--s4);
   border-top:1px solid var(--line-2);font-size:var(--t-xs);color:var(--ink-2)}
 .lg{display:flex;align-items:center;gap:6px}
+.lg .plogo{width:14px;height:14px}
 .dot{width:9px;height:9px;border-radius:3px;background:var(--c);flex:none}
 
 /* ============================================================
@@ -541,10 +552,9 @@ dialog.box::backdrop{background:var(--backdrop);backdrop-filter:blur(2px);
 .arow .abtns{grid-column:3 / -1;display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-start;min-width:0}
 .arow .abtns button{white-space:nowrap}
 .arow .an{font-weight:600;font-size:var(--t-sm);display:flex;align-items:center;gap:7px;padding-top:7px}
-.arow .an i{width:9px;height:9px;border-radius:3px;background:var(--c);display:inline-block;flex:none}
 /* 关闭态：整行降对比，但不隐藏——这里是关掉的平台仅剩的可见入口 */
 .arow.off .an{color:var(--ink-3);font-weight:500}
-.arow.off .an i{opacity:.4}
+.arow.off .an .plogo{opacity:.4}
 
 /* 平台开关 */
 .sw{width:30px;height:17px;margin-top:6px;padding:0;border-radius:9px;cursor:pointer;flex:none;
